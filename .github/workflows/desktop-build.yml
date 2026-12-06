@@ -1,0 +1,99 @@
+name: Build Desktop Apps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            app_binary: cap-gpui
+
+          - platform: Windows
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            app_binary: cap-gpui.exe
+
+          - platform: macOS Apple Silicon
+            os: macos-15
+            target: aarch64-apple-darwin
+            app_binary: cap-gpui
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+
+    env:
+      RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install JavaScript dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Prepare native dependencies
+        run: node scripts/setup.js
+
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Build desktop helper binaries
+        shell: bash
+        run: ./scripts/build-desktop-binaries.sh "${{ matrix.target }}"
+
+      - name: Build GPUI desktop application
+        shell: bash
+        run: |
+          cargo +1.95.0 build \
+            --manifest-path apps/desktop-gpui/Cargo.toml \
+            --locked \
+            --release \
+            --target "${{ matrix.target }}" \
+            --bin cap-gpui
+
+      - name: Upload desktop application
+        uses: actions/upload-artifact@v4
+        with:
+          name: cap-${{ matrix.target }}
+          path: |
+            apps/desktop-gpui/target/${{ matrix.target }}/release/${{ matrix.app_binary }}
+            target/${{ matrix.target }}/release/
+          if-no-files-found: warn
+          retention-days: 14
